@@ -456,7 +456,55 @@ function personZeilen() {
   });
 }
 
+/* Geräte-Stimme (Safari/iPhone): Stimmen laden und cachen, Thomas = Männerstimme,
+   Sabine = Frauenstimme, Tonhöhe als Rückfall, damit sie nie vertauscht wirken. */
+var stimmenCache = [];
+var aktuelleAeusserung = null;
+var sprechNummer = 0;
+var sprechWache = null;
+
+function stimmenLaden() {
+  try {
+    var v = ("speechSynthesis" in window) ? (window.speechSynthesis.getVoices() || []) : [];
+    if (v.length) stimmenCache = v;
+  } catch (e) {}
+  return stimmenCache;
+}
+if ("speechSynthesis" in window) {
+  stimmenLaden();
+  try { window.speechSynthesis.onvoiceschanged = stimmenLaden; } catch (e) {}
+  try { window.speechSynthesis.addEventListener("voiceschanged", stimmenLaden); } catch (e) {}
+}
+
+var FRAUEN_NAMEN = /anna|petra|katja|helena|marlene|vicki|viktoria|amelie|julia|laura|clara|sophie|emma|female|weiblich|\bfrau\b/i;
+var MAENNER_NAMEN = /markus|yannick|martin|stefan|hans|thomas|jonas|lukas|paul|männlich|maennlich|\bmale\b|\bmann\b/i;
+
+function stimmeFuer(p) {
+  var stimmen = stimmenLaden();
+  var deutsch = stimmen.filter(function (v) { return /^de/i.test(v.lang || ""); });
+  if (!deutsch.length) return null;
+  var frauen = deutsch.filter(function (v) { return FRAUEN_NAMEN.test(v.name || ""); });
+  var maenner = deutsch.filter(function (v) {
+    return MAENNER_NAMEN.test(v.name || "") && !FRAUEN_NAMEN.test(v.name || "");
+  });
+  if (p === "sabine") {
+    if (frauen.length) return frauen[0];
+    var nichtMann = deutsch.filter(function (v) { return maenner.indexOf(v) === -1; });
+    return nichtMann[0] || deutsch[0];
+  }
+  if (maenner.length) return maenner[0];
+  var nichtFrau = deutsch.filter(function (v) { return frauen.indexOf(v) === -1; });
+  return nichtFrau[0] || deutsch[0];
+}
+
+function sprechWacheStoppen() {
+  if (sprechWache) { clearTimeout(sprechWache); sprechWache = null; }
+}
+
 function tonStoppen(melden) {
+  sprechNummer++;
+  sprechWacheStoppen();
+  aktuelleAeusserung = null;
   try { spieler.pause(); } catch (e) {}
   try { if ("speechSynthesis" in window) window.speechSynthesis.cancel(); } catch (e) {}
   laeuft = false;
@@ -476,33 +524,81 @@ function tonAbspielen(src, was, fertigText, zweiterVersuch, art) {
   var text = "";
   if (art === "begruessung" && person && DATA.greetings[person]) text = DATA.greetings[person];
   else { try { text = aufgabe().text; } catch (e) { text = ""; } }
+  var wer = person;
+  var nummer = ++sprechNummer;
+  sprechWacheStoppen();
   aktuellerTon = { src: src, was: was, fertigText: fertigText, art: art || "aufgabe" };
   laeuft = true;
   anhoerenTasteAktualisieren();
   melde(was);
   if (!("speechSynthesis" in window) || !text) { tonFehler(src, was, fertigText, true, art); return; }
-  try { window.speechSynthesis.cancel(); } catch (e) {}
-  var u = new SpeechSynthesisUtterance(text);
-  u.lang = "de-DE";
-  u.rate = Math.max(0.6, Math.min(1.15, 0.85 * tempo));
-  try {
-    var stimmen = window.speechSynthesis.getVoices() || [];
-    var deutsch = stimmen.filter(function (v) { return /^de/i.test(v.lang || ""); });
-    var wunsch = person === "sabine" ? /anna|petra|katja|female|frau/i : /markus|yannick|male|mann/i;
-    var gewaehlt = deutsch.filter(function (v) { return wunsch.test(v.name || ""); })[0] || deutsch[0];
-    if (gewaehlt) u.voice = gewaehlt;
-  } catch (e) {}
-  u.onend = function () {
-    if (!aktuellerTon || aktuellerTon.src !== src) return;
-    var warAufgabe = aktuellerTon.art === "aufgabe";
+
+  var synth = window.speechSynthesis;
+  var versuch = 0;
+  var gestartet = false;
+
+  function fertig() {
+    if (nummer !== sprechNummer) return;
+    sprechWacheStoppen();
+    aktuelleAeusserung = null;
+    var warAufgabe = aktuellerTon && aktuellerTon.art === "aufgabe";
     laeuft = false; aktuellerTon = null; anhoerenTasteAktualisieren();
     if (fertigText) melde(fertigText);
     if (warAufgabe && autoHoeren && !$("screen-aufgabe").hidden && !hoertZu) {
       setTimeout(function () { if (autoHoeren && !$("screen-aufgabe").hidden && !hoertZu && !laeuft) antwortSprechen(); }, 500);
     }
-  };
-  u.onerror = function () { if (aktuellerTon && aktuellerTon.src === src) tonFehler(src, was, fertigText, true, art); };
-  window.speechSynthesis.speak(u);
+  }
+
+  function wacheStellen(ms) {
+    sprechWacheStoppen();
+    sprechWache = setTimeout(function () {
+      if (nummer !== sprechNummer) return;
+      if (!gestartet && versuch < 1 && !synth.speaking && !synth.pending) {
+        // iPhone hat die Äußerung still fallen lassen: einmal frisch neu versuchen.
+        versuch++;
+        sprechen();
+        return;
+      }
+      if (synth.speaking || synth.pending) { wacheStellen(4000); return; }
+      // Kein onend vom iPhone: Taste wieder freigeben statt für immer „Läuft …“.
+      fertig();
+    }, ms);
+  }
+
+  function sprechen() {
+    if (nummer !== sprechNummer) return;
+    gestartet = false;
+    try { synth.resume(); } catch (e) {}
+    var u = new SpeechSynthesisUtterance(text);
+    u.lang = "de-DE";
+    u.rate = Math.max(0.6, Math.min(1.15, 0.85 * tempo));
+    u.pitch = wer === "sabine" ? 1.2 : 0.75;
+    var stimme = stimmeFuer(wer);
+    if (stimme) u.voice = stimme;
+    u.onstart = function () { if (nummer === sprechNummer) gestartet = true; };
+    u.onend = function () { fertig(); };
+    u.onerror = function (ereignis) {
+      if (nummer !== sprechNummer) return;
+      var fehler = ereignis && ereignis.error;
+      if (fehler === "canceled" || fehler === "interrupted") return;
+      if (!gestartet && versuch < 1) { versuch++; sprechen(); return; }
+      tonFehler(src, was, fertigText, true, art);
+    };
+    aktuelleAeusserung = u; // Referenz halten, sonst wirft Safari sie weg
+    try { synth.resume(); } catch (e) {}
+    synth.speak(u);
+    try { synth.resume(); } catch (e) {}
+    wacheStellen(1800);
+  }
+
+  if (synth.speaking || synth.pending) {
+    // Nur gezielt abbrechen und kurz warten: cancel() direkt vor speak()
+    // lässt Safari die neue Äußerung sonst still fallen.
+    try { synth.cancel(); } catch (e) {}
+    setTimeout(sprechen, 120);
+  } else {
+    sprechen();
+  }
 }
 
 function tonFehler(src, was, fertigText, zweiterVersuch, art) {

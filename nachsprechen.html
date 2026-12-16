@@ -560,15 +560,9 @@ function flowTimerStoppen() {
 function entsperren() {
   entsperrt = true;
   if (!erkennungMoeglich()) { browserHinweisZeigen(); return; }
-  if (mikrofonErlaubt) return;
-  try {
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      navigator.mediaDevices.getUserMedia({ audio: true }).then(function (strom) {
-        mikrofonErlaubt = true;
-        strom.getTracks().forEach(function (spur) { spur.stop(); });
-      }).catch(function () { /* Erkennung fragt spaeter noch einmal */ });
-    }
-  } catch (e) {}
+  /* KEIN getUserMedia hier: Die Spracherkennung fragt selbst nach dem
+     Mikrofon. getUserMedia + Spuren stoppen kann auf dem iPhone die
+     Erkennung danach stumm schalten ("Ich hoere zu", aber kein Ergebnis). */
 }
 
 function zeige(id) {
@@ -1027,7 +1021,7 @@ function aufgabeAnhoeren(vonTipp) {
       flowTimer = setTimeout(function () {
         flowTimer = null;
         if (haendefrei && autoHoeren && !$("screen-aufgabe").hidden) antwortSprechen(true);
-      }, 450);
+      }, 900);
     } : null
   );
 }
@@ -1463,17 +1457,37 @@ function hoerenBeenden(auswerten) {
   if (auswerten) ergebnisZeigen(gehoert);
 }
 
+function besteAlternative(ergebnis) {
+  /* Von bis zu 3 Alternativen die nehmen, die am besten zur Aufgabe passt. */
+  var ziel = "";
+  try { ziel = worte(aufgabe().text).join(" "); } catch (e) {}
+  var bester = "", bestePunkte = -1;
+  for (var j = 0; j < ergebnis.length; j++) {
+    var t = (ergebnis[j].transcript || "").replace(/\s+/g, " ").trim();
+    if (!t) continue;
+    var punkte = 0;
+    var n = worte(t).join(" ");
+    if (ziel && n === ziel) punkte = 100;
+    else if (ziel && (ziel.indexOf(n) > -1 || n.indexOf(ziel) > -1)) punkte = 50;
+    punkte += (ergebnis[j].confidence || 0);
+    if (punkte > bestePunkte) { bestePunkte = punkte; bester = t; }
+  }
+  return bester;
+}
+
 function erkennungStarten(sitzung) {
   var Erkennung = erkennungKlasse();
   var r = new Erkennung();
   sitzung.erkennung = r;
   sitzung.gestartet = false;
+  sitzung.audioAn = false;
+  sitzung.rundenStart = Date.now();
   sitzung.erkanntBeendet = false;
   erkennungLaeuftNoch = true;
-  r.lang = "de-DE";
+  r.lang = sitzung.sprache || "de-DE";
   r.interimResults = true;
   r.continuous = false; /* Einzel-Satz: iOS beendet selbst und meldet das Ende, statt endlos weiterzuhören. */
-  r.maxAlternatives = 1;
+  r.maxAlternatives = 3;
 
   function gestartetMelden() {
     sitzung.gestartet = true;
@@ -1501,19 +1515,23 @@ function erkennungStarten(sitzung) {
     if (hoerSitzung !== sitzung || sitzung.fertig) return;
     gestartetMelden();
     mikrofonErlaubt = true;
-    $("hoer-titel").textContent = "Ich höre zu. Sprich in Ruhe.";
-    melde("Ich höre zu. Sprich in Ruhe.");
+    /* onstart heisst nur: Erkennung laeuft. Ob das Mikrofon wirklich
+       Ton bekommt, zeigt erst onaudiostart. */
+    $("hoer-titel").textContent = "Mikrofon startet …";
+    melde("Mikrofon startet …");
   };
   r.onaudiostart = function () {
     if (hoerSitzung !== sitzung || sitzung.fertig) return;
     gestartetMelden();
-    $("hoer-titel").textContent = "Ich höre zu. Sprich in Ruhe.";
+    sitzung.audioAn = true;
+    $("hoer-titel").textContent = "Mikrofon an, ich höre zu. Sprich in Ruhe.";
+    melde("Mikrofon an, ich höre zu. Sprich in Ruhe.");
   };
   r.onresult = function (ereignis) {
     if (hoerSitzung !== sitzung || sitzung.fertig) return;
     var zwischen = "";
     for (var i = ereignis.resultIndex; i < ereignis.results.length; i++) {
-      var teil = ereignis.results[i][0].transcript.replace(/\s+/g, " ").trim();
+      var teil = besteAlternative(ereignis.results[i]);
       if (!teil) continue;
       if (ereignis.results[i].isFinal) {
         /* iOS schickt dasselbe endgültige Ergebnis gern mehrfach:
@@ -1542,7 +1560,9 @@ function erkennungStarten(sitzung) {
   };
   /* Alle End-Signale nutzen: iOS schickt mal das eine, mal das andere. */
   r.onspeechstart = function () {
-    if (hoerSitzung === sitzung && !sitzung.fertig) sitzung.sprechenBegonnen = Date.now();
+    if (hoerSitzung !== sitzung || sitzung.fertig) return;
+    sitzung.sprechenBegonnen = Date.now();
+    $("hoer-titel").textContent = "Ich höre dich … sprich in Ruhe zu Ende.";
   };
   r.onsoundstart = r.onspeechstart;
   r.onspeechend = sprechEndeSignal;
@@ -1554,12 +1574,19 @@ function erkennungStarten(sitzung) {
     /* Fehler merken, onend entscheidet: erneut zuhören oder ehrlich stoppen.
        network/no-speech/aborted brechen Hände-frei nicht sofort ab. */
     sitzung.letzterFehler = ereignis.error || "";
-    if (sitzung.letzterFehler === "network") {
+    if (sitzung.letzterFehler === "language-not-supported") {
+      sitzung.sprache = "de";
+      $("hoer-titel").textContent = "Sprache wird angepasst. Ich höre noch einmal zu.";
+      melde("Sprache wird angepasst. Ich höre noch einmal zu – sprich in Ruhe.");
+    } else if (sitzung.letzterFehler === "network") {
       sitzung.netzFehler++;
       $("hoer-titel").textContent = "Erkennung hakt kurz. Ich höre noch einmal zu.";
       melde("Erkennung hakt kurz. Ich höre noch einmal zu – sprich in Ruhe.");
     } else if (sitzung.letzterFehler === "no-speech") {
-      $("hoer-titel").textContent = "Ich höre zu. Sprich in Ruhe.";
+      $("hoer-titel").textContent = "Mikrofon an, ich höre zu. Sprich in Ruhe.";
+    } else if (sitzung.letzterFehler && sitzung.letzterFehler !== "aborted") {
+      $("hoer-titel").textContent = "Mikrofon-Fehler: " + sitzung.letzterFehler + ". Ich versuche es noch einmal.";
+      melde("Mikrofon-Fehler: " + sitzung.letzterFehler + ". Ich höre noch einmal zu – sprich in Ruhe.");
     }
   };
 
@@ -1605,7 +1632,7 @@ function erkennungStarten(sitzung) {
       /* Frisches Objekt, kurze Pause: Runde läuft weiter, bis 80 s um sind
          oder Viddi stoppt. Kein stilles Aus nach der ersten Runde. */
       var warte = fehler === "network" ? 900 : 600;
-      $("hoer-titel").textContent = "Ich höre zu. Sprich in Ruhe.";
+      $("hoer-titel").textContent = "Ich höre noch einmal zu …";
       melde(fehler === "network"
         ? "Erkennung hakt kurz. Ich höre noch einmal zu – sprich in Ruhe."
         : "Ich habe nichts gehört. Sag es gern noch mal.");
@@ -1677,6 +1704,10 @@ function antwortSprechen(automatisch) {
     netzFehler: 0,
     startFehler: 0,
     gestartet: false,
+    audioAn: false,
+    sprache: "de-DE",
+    rundenStart: 0,
+    neustartLaeuft: false,
     erkanntBeendet: false,
     beendenLaeuft: false,
     nachEnde: null,
@@ -1721,9 +1752,34 @@ function antwortSprechen(automatisch) {
     }
     /* Gar kein Transkript und gar kein Signal: nach 20 Sekunden frisch
        erneut zuhören statt zu hängen. Kein Countdown, kein Tipp nötig. */
-    if (!gehoertBisJetzt && !sitzung.sprechenBegonnen &&
-        Date.now() - sitzung.gestartetAm >= 20000) {
-      hoerenBeenden(true);
+    if (!gehoertBisJetzt && !sitzung.sprechenBegonnen && sitzung.rundenStart &&
+        Date.now() - sitzung.rundenStart >= 10000 && !sitzung.neustartLaeuft) {
+      /* 10 Sekunden gar kein Ergebnis und kein Sprechbeginn: Erkennung
+         frisch neu starten und das sichtbar zeigen, statt zu haengen. */
+      sitzung.neustartLaeuft = true;
+      sitzung.rundenStart = Date.now();
+      $("hoer-titel").textContent = "Ich höre noch einmal zu …";
+      melde("Ich höre noch einmal zu. Sprich in Ruhe.");
+      var alt = sitzung.erkennung;
+      sitzung.erkennung = null;
+      if (alt && !sitzung.erkanntBeendet) {
+        sitzung.nachEnde = function () {
+          sitzung.neustartLaeuft = false;
+          if (hoerSitzung === sitzung && !sitzung.fertig) erkennungStarten(sitzung);
+        };
+        try { alt.abort(); } catch (e) {}
+        setTimeout(function () {
+          if (sitzung.nachEnde && hoerSitzung === sitzung && !sitzung.fertig) {
+            var weiter = sitzung.nachEnde; sitzung.nachEnde = null;
+            sitzung.erkanntBeendet = true; erkennungEndeMelden();
+            sitzung.neustartLaeuft = false;
+            weiter();
+          }
+        }, 1500);
+      } else {
+        sitzung.neustartLaeuft = false;
+        erkennungStarten(sitzung);
+      }
       return;
     }
     if (Date.now() >= sitzung.ende) hoerenBeenden(true);
@@ -1731,10 +1787,16 @@ function antwortSprechen(automatisch) {
   /* Start-Sperre: Erst starten, wenn die alte Erkennung wirklich beendet ist
      (onend kam) oder 1,8 s vergangen sind. Sonst schaltet der Browser das
      neue Mikrofon still aus. */
-  var startFrist = Date.now() + 1800;
+  /* Audio-Session freigeben: Player pausieren und Quelle loesen, damit
+     iOS das Mikrofon nicht hinter der Wiedergabe blockiert. */
+  if (dauerPlayer) {
+    try { dauerPlayer.pause(); } catch (e) {}
+    try { dauerPlayer.removeAttribute("src"); dauerPlayer.load(); } catch (e) {}
+  }
+  var startFrist = Date.now() + 4000;
   var startWarten = function () {
     if (hoerSitzung !== sitzung || sitzung.fertig) return;
-    if (erkennungLaeuftNoch && Date.now() < startFrist) {
+    if ((erkennungLaeuftNoch || laeuft || tonLaeuftWirklich()) && Date.now() < startFrist) {
       setTimeout(startWarten, 200);
       return;
     }

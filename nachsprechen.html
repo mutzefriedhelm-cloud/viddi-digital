@@ -53,6 +53,12 @@
     position:sticky;top:10px;z-index:20;box-shadow:var(--shadow);
   }
   .statusbox.fehler{background:#fff3c4;border-color:var(--yellow);color:#4a3800}
+  .browserbox{background:#fff3c4;border:4px solid var(--yellow);border-radius:20px;padding:22px;margin:0 0 22px;color:#4a3800}
+  .browserbox[hidden]{display:none}
+  .browserbox .browser-titel{font-size:clamp(1.7rem,6vw,2.5rem);line-height:1.2;font-weight:800;margin:0}
+  .browserbox p{font-size:1.25rem;line-height:1.45;margin:12px 0 0}
+  .browserbox .gross{margin-top:16px;width:100%}
+  @media (prefers-color-scheme: dark){ .browserbox{background:#3a2f08;color:#ffe9a8} }
   @media (prefers-color-scheme: dark){ .statusbox.fehler{background:#3a2f08;color:#ffe9a8} }
   section[hidden]{display:none}
   button{font:inherit;cursor:pointer;-webkit-tap-highlight-color:transparent}
@@ -247,6 +253,12 @@
 
   <p class="statusbox" role="status" aria-live="polite" id="statusbox">Tippe auf Thomas, dann geht es händefrei weiter.</p>
 
+  <div class="browserbox" id="browser-box" hidden>
+    <p class="browser-titel" id="browser-titel">Bitte in Chrome öffnen, dort versteht die Seite dich.</p>
+    <p id="browser-text">Firefox kann hier nicht zuhören. Öffne diese Seite in Chrome, dann geht es händefrei weiter: vorlesen, zuhören, nächste Aufgabe.</p>
+    <button type="button" class="gross gruen" id="taste-link-kopieren">Link für Chrome kopieren</button>
+  </div>
+
   <section id="screen-person" aria-labelledby="person-titel">
     <h2 id="person-titel">Mit wem möchtest du üben?</h2>
     <p class="erklaerung">Einmal tippen – dann geht es händefrei weiter: vorlesen, zuhören, nächste Aufgabe. Du kannst die Person jederzeit wechseln.</p>
@@ -382,7 +394,7 @@
       </div>
     </div>
     <p class="hinweis">Du hast bis zu 80 Sekunden pro Antwort. Je nach Browser wird deine Stimme für die Erkennung online verarbeitet.</p>
-    <p class="hinweis">Geht das Mikrofon hier nicht? Dann tippe auf „Laut nachsprechen“ – das zählt genauso.</p>
+    <p class="hinweis">Auf dem Laptop geht Zuhören in Chrome oder Edge, auf dem iPhone in Safari. Firefox kann hier nicht zuhören.</p>
     <div class="schalter-liste">
       <button type="button" class="schalter" id="schalter-auto-hoeren" role="switch" aria-checked="true">
         <span>Nach dem Vorlesen automatisch zuhören</span>
@@ -411,7 +423,8 @@
   </section>
 
   <footer>
-    <p><strong>Händefrei auf dem iPhone:</strong> Öffne diese Seite in Safari und tippe einmal auf Thomas oder „Händefrei üben“. Fragt das iPhone nach dem Mikrofon, tippe auf „Erlauben“. Danach geht es allein weiter: vorlesen, zuhören, nächste Aufgabe. In manchen Apps ist das Mikrofon gesperrt – dann geht „Laut nachsprechen“.</p>
+    <p><strong>Händefrei auf dem Laptop:</strong> Öffne diese Seite in Chrome und tippe einmal auf Thomas oder „Händefrei üben“. Fragt Chrome nach dem Mikrofon, tippe auf „Erlauben“. Danach geht es allein weiter: vorlesen, zuhören, nächste Aufgabe. Firefox kann hier nicht zuhören.</p>
+    <p><strong>Händefrei auf dem iPhone:</strong> Öffne diese Seite in Safari und tippe einmal auf Thomas oder „Händefrei üben“. Fragt das iPhone nach dem Mikrofon, tippe auf „Erlauben“. Safari kann das Automatische stoppen – dann tippe auf „Anhören“ und „Antwort sprechen“.</p>
     <p><strong>Kein Ton?</strong> Prüfe den Lautlos-Schalter an der Seite deines iPhones und drehe die Lautstärke hoch. Dann tippe noch einmal auf „Anhören“.</p>
     <p>Du kannst jede Aufgabe beliebig oft wiederholen. Es gibt kein Ziel und keine Eile – einfach anhören und nachsprechen.</p>
   </footer>
@@ -452,6 +465,41 @@ var richtige = 0;
 var erkennung = null;
 var hoertZu = false;
 var hoerSitzung = null;
+var istFirefox = /Firefox|FxiOS/i.test(navigator.userAgent || "");
+var istIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent || "") ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+function erkennungKlasse() {
+  if (istFirefox) return null;
+  return window.SpeechRecognition || window.webkitSpeechRecognition || null;
+}
+function erkennungMoeglich() { return !!erkennungKlasse(); }
+function browserHinweisZeigen() {
+  var box = $("browser-box");
+  if (istIOS) {
+    $("browser-titel").textContent = "Bitte in Safari öffnen, dort versteht die Seite dich.";
+    $("browser-text").textContent = "In dieser App ist das Mikrofon gesperrt. Öffne diese Seite in Safari, dann kann sie zuhören.";
+    $("taste-link-kopieren").textContent = "Link für Safari kopieren";
+  } else {
+    $("browser-titel").textContent = "Bitte in Chrome öffnen, dort versteht die Seite dich.";
+    $("browser-text").textContent = (istFirefox ? "Firefox kann hier nicht zuhören. " : "Dieses Programm kann hier nicht zuhören. ") +
+      "Öffne diese Seite in Chrome, dann geht es händefrei weiter: vorlesen, zuhören, nächste Aufgabe.";
+    $("taste-link-kopieren").textContent = "Link für Chrome kopieren";
+  }
+  box.hidden = false;
+  return box;
+}
+function browserStopp() {
+  haendefrei = false;
+  flowTimerStoppen();
+  hoerenAbbrechen();
+  stoppTasteZeigen();
+  var box = browserHinweisZeigen();
+  melde(istIOS
+    ? "Bitte in Safari öffnen, dort versteht die Seite dich."
+    : "Bitte in Chrome öffnen, dort versteht die Seite dich.", true);
+  var ruhig = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  box.scrollIntoView({ behavior: ruhig ? "auto" : "smooth", block: "center" });
+}
 
 function $(id) { return document.getElementById(id); }
 var statusBox = $("statusbox");
@@ -488,6 +536,7 @@ function flowTimerStoppen() {
    Danach darf die Seite allein vorlesen und zuhören. */
 function entsperren() {
   entsperrt = true;
+  if (!erkennungMoeglich()) { browserHinweisZeigen(); return; }
   if (mikrofonErlaubt) return;
   try {
     if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
@@ -876,13 +925,16 @@ function aufgabeAnhoeren(vonTipp) {
   hoerenAbbrechen();
   flowTimerStoppen();
   var a = aufgabe();
-  var automatischZuhoeren = haendefrei && autoHoeren;
+  var automatischZuhoeren = haendefrei && autoHoeren && erkennungMoeglich();
   tonAbspielen(
     "assets/audio/" + person + "-" + a.id + ".mp3",
     PERSONEN[person].name + " spricht: „" + a.text + "“",
-    automatischZuhoeren ? "Hör zu …" : (istFrage()
+    automatischZuhoeren ? "Hör zu …" : (!erkennungMoeglich()
+      ? (istIOS ? "Fertig. Bitte in Safari öffnen, dort versteht die Seite dich."
+                : "Fertig. Bitte in Chrome öffnen, dort versteht die Seite dich.")
+      : (istFrage()
       ? "Fertig. Antworte jetzt laut – ein Wort reicht. Tippe auf „Antwort sprechen“."
-      : "Fertig. Tippe auf „Antwort sprechen“ und sprich es nach."),
+      : "Fertig. Tippe auf „Antwort sprechen“ und sprich es nach.")),
     false, "aufgabe", !!vonTipp,
     automatischZuhoeren ? function () {
       flowTimer = setTimeout(function () {
@@ -955,6 +1007,7 @@ $("taste-stopp").addEventListener("click", function () {
   melde("Händefrei gestoppt. Tippe auf „Anhören“ oder „Antwort sprechen“, wenn du weiter üben willst.");
 });
 $("taste-diktat").addEventListener("click", function () {
+  haendefrei = false; stoppTasteZeigen();
   hoerenAbbrechen();
   flowTimerStoppen();
   tonStoppen(false);
@@ -971,6 +1024,7 @@ $("taste-diktat-pruefen").addEventListener("click", function () {
   ergebnisZeigen(text);
 });
 $("taste-antwort-zeigen").addEventListener("click", function () {
+  haendefrei = false; stoppTasteZeigen(); flowTimerStoppen(); hoerenAbbrechen();
   $("antwort-box").hidden = false;
   this.hidden = true;
   melde("Hier ist die Antwort. Sprich sie laut nach.");
@@ -1004,6 +1058,7 @@ document.querySelectorAll("[data-tempo]").forEach(function (b) {
 });
 
 $("taste-laut").addEventListener("click", function () {
+  haendefrei = false; stoppTasteZeigen(); flowTimerStoppen();
   hoerenAbbrechen();
   tonStoppen(false);
   $("sprech-satz").textContent = "„" + aufgabe().text + "“";
@@ -1016,6 +1071,7 @@ $("taste-laut").addEventListener("click", function () {
 $("taste-gesprochen").addEventListener("click", function () {
   $("sprech-box").hidden = true;
   melde("Gut gemacht! Tippe auf „Weiter“ für die nächste Aufgabe – oder höre es noch einmal an.");
+  if (!erkennungMoeglich()) browserHinweisZeigen();
 });
 $("taste-nochmal-anhoeren").addEventListener("click", function () {
   $("sprech-box").hidden = true;
@@ -1038,7 +1094,10 @@ function schalterZeigen(id, an) {
 $("schalter-auto-hoeren").addEventListener("click", function () {
   autoHoeren = !autoHoeren;
   schalterZeigen("schalter-auto-hoeren", autoHoeren);
-  if (autoHoeren) { haendefrei = true; stoppTasteZeigen(); }
+  
+  if (autoHoeren && erkennungMoeglich()) { haendefrei = true; }
+  if (!autoHoeren && !autoWeiter) { haendefrei = false; flowTimerStoppen(); }
+  stoppTasteZeigen();
   melde(autoHoeren
     ? "An: Nach dem Vorlesen höre ich automatisch zu. Sprich einfach deine Antwort."
     : "Aus: Ich höre nur zu, wenn du auf „Antwort sprechen“ tippst.");
@@ -1047,7 +1106,9 @@ $("schalter-auto-weiter").addEventListener("click", function () {
   autoWeiter = !autoWeiter;
   schalterZeigen("schalter-auto-weiter", autoWeiter);
   if (!autoWeiter && autoWeiterTimer) { clearTimeout(autoWeiterTimer); autoWeiterTimer = null; }
-  if (autoWeiter) { haendefrei = true; stoppTasteZeigen(); }
+  if (autoWeiter && erkennungMoeglich()) { haendefrei = true; }
+  if (!autoHoeren && !autoWeiter) { haendefrei = false; flowTimerStoppen(); }
+  stoppTasteZeigen();
   melde(autoWeiter
     ? "An: Die nächste Aufgabe wird automatisch vorgelesen, und ich höre gleich zu."
     : "Aus: Du tippst selbst auf „Anhören“ und „Weiter“.");
@@ -1180,20 +1241,23 @@ function hoerenAbbrechen() {
 }
 
 function mikrofonNichtMoeglich(text) {
+  /* Ehrlich stoppen, aber NICHT in die Laut-nachsprechen-Sackgasse springen.
+     Die Taste bleibt für einen bewussten Tipp da. */
+  haendefrei = false;
+  flowTimerStoppen();
   hoerenAbbrechen();
+  stoppTasteZeigen();
+  $("sprech-box").hidden = true;
   melde(text, true);
-  $("sprech-satz").textContent = "„" + aufgabe().text + "“";
-  var box = $("sprech-box");
-  box.hidden = false;
+  if (!erkennungMoeglich()) browserHinweisZeigen();
   var ruhig = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  box.scrollIntoView({ behavior: ruhig ? "auto" : "smooth", block: "center" });
+  statusBox.scrollIntoView({ behavior: ruhig ? "auto" : "smooth", block: "center" });
 }
-
 function ergebnisZeigen(gehoert) {
   var box = $("ergebnis-box");
   if (!worte(gehoert).length) {
     box.hidden = true;
-    if (haendefrei && autoHoeren && entsperrt && fehlVersuche < 3) {
+    if (haendefrei && autoHoeren && entsperrt && erkennungMoeglich() && fehlVersuche < 3) {
       fehlVersuche++;
       melde("Ich habe nichts gehört. Ich höre noch einmal zu – sprich in Ruhe.");
       flowTimerStoppen();
@@ -1202,7 +1266,11 @@ function ergebnisZeigen(gehoert) {
         if (haendefrei && !$("screen-aufgabe").hidden) antwortSprechen(true);
       }, 1400);
     } else {
-      melde("Ich habe nichts gehört. Tippe noch einmal auf „Antwort sprechen“ und sprich laut – oder tippe auf „Laut nachsprechen“.", true);
+      melde(erkennungMoeglich()
+        ? "Ich habe nichts gehört. Tippe noch einmal auf „Antwort sprechen“ und sprich laut."
+        : (istIOS ? "Bitte in Safari öffnen, dort versteht die Seite dich."
+                  : "Bitte in Chrome öffnen, dort versteht die Seite dich."), true);
+      if (!erkennungMoeglich()) browserHinweisZeigen();
     }
     return;
   }
@@ -1233,7 +1301,7 @@ function ergebnisZeigen(gehoert) {
 
   var stand = antworten + " von 25 Antworten · " + richtige + " richtig.";
   if (antworten === 25) stand += " 25 Antworten geschafft – stark!";
-  var automatisch = haendefrei && entsperrt;
+  var automatisch = haendefrei && entsperrt && erkennungMoeglich();
   melde(urteil + " " + stand + (automatisch
     ? (gut ? " Die nächste Aufgabe kommt gleich." : " Ich höre gleich noch einmal zu.")
     : " Tippe auf „Weiter“ oder sprich es noch einmal."));
@@ -1274,7 +1342,7 @@ function hoerenBeenden(auswerten) {
 }
 
 function erkennungStarten(sitzung) {
-  var Erkennung = window.SpeechRecognition || window.webkitSpeechRecognition;
+  var Erkennung = erkennungKlasse();
   var r = new Erkennung();
   sitzung.erkennung = r;
   r.lang = "de-DE";
@@ -1317,50 +1385,65 @@ function erkennungStarten(sitzung) {
 
   r.onerror = function (ereignis) {
     if (hoerSitzung !== sitzung || sitzung.fertig) return;
-    var fehler = ereignis.error || "";
-    if (fehler === "not-allowed" || fehler === "service-not-allowed") {
-      if (sitzung.automatisch) {
-        hoerenAbbrechen();
-        melde("Das Mikrofon braucht noch deine Erlaubnis. Tippe auf „Antwort sprechen“ und dann auf „Erlauben“ – danach geht es händefrei weiter.");
-      } else {
-        mikrofonNichtMoeglich("Das Mikrofon ist hier nicht erlaubt. In Safari auf dem iPhone geht es. Hier: einfach laut nachsprechen – das zählt genauso.");
-      }
-    } else if (fehler === "audio-capture") {
-      mikrofonNichtMoeglich("Ich finde kein Mikrofon an diesem Gerät. Sprich die Antwort einfach laut – das zählt genauso.");
-    } else if (fehler === "network") {
-      mikrofonNichtMoeglich("Die Erkennung braucht Internet, und das hat gerade nicht geklappt. Sprich die Antwort einfach laut – das zählt genauso.");
+    /* Fehler merken, onend entscheidet: erneut zuhören oder ehrlich stoppen.
+       network/no-speech/aborted brechen Hände-frei nicht sofort ab. */
+    sitzung.letzterFehler = ereignis.error || "";
+    if (sitzung.letzterFehler === "network") {
+      sitzung.netzFehler++;
+      $("hoer-titel").textContent = "Erkennung hakt kurz. Ich höre noch einmal zu.";
+      melde("Erkennung hakt kurz. Ich höre noch einmal zu – sprich in Ruhe.");
+    } else if (sitzung.letzterFehler === "no-speech") {
+      $("hoer-titel").textContent = "Ich höre zu. Sprich in Ruhe.";
     }
-    /* no-speech und aborted: onend entscheidet über Neustart oder Ende */
   };
 
   r.onend = function () {
     if (hoerSitzung !== sitzung || sitzung.fertig) return;
     var alles = (sitzung.finalText + " " + sitzung.zwischenText).trim();
     if (alles) { hoerenBeenden(true); return; }
+    var fehler = sitzung.letzterFehler || "";
+    sitzung.letzterFehler = "";
+    if (fehler === "not-allowed" || fehler === "service-not-allowed") {
+      if (istFirefox || !erkennungMoeglich()) { browserStopp(); return; }
+      haendefrei = false; stoppTasteZeigen();
+      mikrofonNichtMoeglich(sitzung.automatisch
+        ? "Das Mikrofon braucht noch deine Erlaubnis. Tippe auf „Antwort sprechen“ und dann auf „Erlauben“ – danach geht es händefrei weiter."
+        : (istIOS
+          ? "Das Mikrofon ist hier nicht erlaubt. Bitte in Safari öffnen und auf „Erlauben“ tippen."
+          : "Das Mikrofon ist hier nicht erlaubt. Tippe oben in Chrome auf das Mikrofon-Zeichen und dann auf „Erlauben“."));
+      return;
+    }
+    if (fehler === "audio-capture") {
+      mikrofonNichtMoeglich("Ich finde kein Mikrofon an diesem Gerät. Prüfe das Mikrofon und tippe dann auf „Antwort sprechen“.");
+      return;
+    }
+    if (fehler === "network" && sitzung.netzFehler > 3) {
+      if (istFirefox) { browserStopp(); return; }
+      mikrofonNichtMoeglich("Die Erkennung klappt gerade nicht. Prüfe dein Internet und tippe dann auf „Antwort sprechen“ – ich höre wieder zu.");
+      return;
+    }
+    /* network (bis 3x), no-speech, aborted und normales Ende ohne Text:
+       automatisch erneut zuhören, statt Hände-frei abzubrechen. */
     sitzung.neustarts++;
     if (sitzung.neustarts <= 12 && Date.now() < sitzung.ende) {
+      var warte = fehler === "network" ? 900 : 350;
       setTimeout(function () {
         if (hoerSitzung === sitzung && !sitzung.fertig) {
           try { erkennungStarten(sitzung); }
           catch (e) { hoerenBeenden(true); }
         }
-      }, 350);
+      }, warte);
     } else {
       hoerenBeenden(true);
     }
   };
-
   r.start();
 }
 
 function antwortSprechen(automatisch) {
   if (hoertZu) { hoerenBeenden(true); return; }
   if (!automatisch) entsperren();
-  var Erkennung = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!Erkennung) {
-    mikrofonNichtMoeglich("Dieses Programm kann nicht zuhören. In Safari auf dem iPhone geht es. Hier: einfach laut nachsprechen – das zählt genauso.");
-    return;
-  }
+  if (!erkennungMoeglich()) { browserStopp(); return; }
   if (autoWeiterTimer) { clearTimeout(autoWeiterTimer); autoWeiterTimer = null; }
   tonStoppen(false);
   $("sprech-box").hidden = true;
@@ -1371,6 +1454,8 @@ function antwortSprechen(automatisch) {
     finalText: "",
     zwischenText: "",
     neustarts: 0,
+    netzFehler: 0,
+    letzterFehler: "",
     ende: Date.now() + 80000,
     uhr: null,
     stille: null,
@@ -1396,7 +1481,8 @@ function antwortSprechen(automatisch) {
   try {
     erkennungStarten(sitzung);
   } catch (e) {
-    mikrofonNichtMoeglich("Das Mikrofon startet hier nicht. In Safari auf dem iPhone geht es. Hier: einfach laut nachsprechen – das zählt genauso.");
+    if (!erkennungMoeglich()) browserStopp();
+    else mikrofonNichtMoeglich("Das Mikrofon startet hier nicht. Tippe noch einmal auf „Antwort sprechen“.");
   }
 }
 
@@ -1407,8 +1493,29 @@ $("taste-hoeren-abbrechen").addEventListener("click", function () {
   flowTimerStoppen();
   hoerenAbbrechen();
   stoppTasteZeigen();
-  melde("Abgebrochen. Tippe auf „Antwort sprechen“, wenn du bereit bist – oder auf „Laut nachsprechen“.");
+  melde("Abgebrochen. Tippe auf „Antwort sprechen“, wenn du bereit bist.");
 });
+$("taste-link-kopieren").addEventListener("click", function () {
+  var link = window.location.href;
+  function kopiert() {
+    melde(istIOS
+      ? "Link kopiert. Öffne Safari, tippe in die Adresszeile und füge den Link ein."
+      : "Link kopiert. Öffne Chrome, klicke in die Adresszeile und füge den Link ein.");
+  }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(link).then(kopiert).catch(function () {
+      melde("Dieser Link gehört in " + (istIOS ? "Safari" : "Chrome") + ": " + link, true);
+    });
+  } else {
+    melde("Dieser Link gehört in " + (istIOS ? "Safari" : "Chrome") + ": " + link, true);
+  }
+});
+if (!erkennungMoeglich()) {
+  browserHinweisZeigen();
+  melde(istIOS
+    ? "Bitte in Safari öffnen, dort versteht die Seite dich."
+    : "Bitte in Chrome öffnen, dort versteht die Seite dich.", true);
+}
 schalterZeigen("schalter-auto-hoeren", autoHoeren);
 schalterZeigen("schalter-auto-weiter", autoWeiter);
 zaehlerZeigen();

@@ -1431,23 +1431,47 @@ function erkennungStarten(sitzung) {
     if (hoerSitzung !== sitzung || sitzung.fertig) return;
     var zwischen = "";
     for (var i = ereignis.resultIndex; i < ereignis.results.length; i++) {
-      var teil = ereignis.results[i][0].transcript;
+      var teil = ereignis.results[i][0].transcript.replace(/\s+/g, " ").trim();
+      if (!teil) continue;
       if (ereignis.results[i].isFinal) {
-        sitzung.finalText = (sitzung.finalText + " " + teil).replace(/\s+/g, " ").trim();
+        /* iOS schickt dasselbe endgültige Ergebnis gern mehrfach:
+           nicht doppelt anhängen, sonst ändert sich der Text endlos. */
+        if (sitzung.finalText !== teil &&
+            sitzung.finalText.slice(-(teil.length + 1)) !== " " + teil) {
+          sitzung.finalText = (sitzung.finalText + " " + teil).trim();
+        }
       } else {
-        zwischen += teil;
+        zwischen += (zwischen ? " " : "") + teil;
       }
     }
     sitzung.zwischenText = zwischen.trim();
-    var alles = (sitzung.finalText + " " + sitzung.zwischenText).trim();
+    var alles = (sitzung.finalText + " " + sitzung.zwischenText).replace(/\s+/g, " ").trim();
     $("hoer-gehoert").textContent = alles ? "„" + alles + "“" : "";
+    if (!alles) return;
+    /* Nur wenn sich der gehörte Satz wirklich geändert hat, beginnt die
+       Stille-Zeit neu. Wiederholte gleiche Zwischenergebnisse (iOS Safari)
+       dürfen das automatische Prüfen nicht immer wieder verschieben. */
+    if (alles === sitzung.letzterText) return;
+    sitzung.letzterText = alles;
+    sitzung.letzteAenderung = Date.now();
     if (sitzung.stille) clearTimeout(sitzung.stille);
-    if (alles) {
-      var hatFinal = sitzung.finalText.length > 0;
-      sitzung.stille = setTimeout(function () {
-        if (hoerSitzung === sitzung) hoerenBeenden(true);
-      }, hatFinal ? 1500 : 2800);
-    }
+    var hatFinal = sitzung.finalText.length > 0;
+    sitzung.stille = setTimeout(function () {
+      sitzung.stille = null;
+      if (hoerSitzung === sitzung && !sitzung.fertig) hoerenBeenden(true);
+    }, hatFinal ? 900 : 1800);
+  };
+  /* Sprechende erkannt: kurz warten, dann von allein auswerten.
+     Die grüne Taste „Antwort prüfen“ ist nur Notfall, nie nötig. */
+  r.onspeechend = function () {
+    if (hoerSitzung !== sitzung || sitzung.fertig) return;
+    var alles = (sitzung.finalText + " " + sitzung.zwischenText).trim();
+    if (!alles) return;
+    if (sitzung.stille) clearTimeout(sitzung.stille);
+    sitzung.stille = setTimeout(function () {
+      sitzung.stille = null;
+      if (hoerSitzung === sitzung && !sitzung.fertig) hoerenBeenden(true);
+    }, 700);
   };
 
   r.onerror = function (ereignis) {
@@ -1570,6 +1594,8 @@ function antwortSprechen(automatisch) {
     fertig: false,
     finalText: "",
     zwischenText: "",
+    letzterText: "",
+    letzteAenderung: 0,
     neustarts: 0,
     netzFehler: 0,
     startFehler: 0,
@@ -1591,7 +1617,7 @@ function antwortSprechen(automatisch) {
   antwortTasteZeigen();
   $("hoer-gehoert").textContent = "";
   $("hoer-titel").textContent = "Mikrofon startet …";
-  $("hoer-restzeit").textContent = "Noch 80 Sekunden – oder tippe auf „Antwort prüfen“.";
+  $("hoer-restzeit").textContent = "Ich prüfe von allein, sobald du fertig gesprochen hast.";
   var box = $("hoer-box");
   box.hidden = false;
   melde("Hör zu … Mikrofon startet … Fragt das iPhone nach dem Mikrofon, tippe auf „Erlauben“.");
@@ -1600,7 +1626,16 @@ function antwortSprechen(automatisch) {
   sitzung.uhr = setInterval(function () {
     if (hoerSitzung !== sitzung) return;
     var rest = Math.max(0, Math.ceil((sitzung.ende - Date.now()) / 1000));
-    $("hoer-restzeit").textContent = "Noch " + rest + " Sekunden – oder tippe auf „Antwort prüfen“.";
+    $("hoer-restzeit").textContent = "Ich prüfe von allein, sobald du fertig gesprochen hast.";
+    /* Sicherungsnetz: Hat sich der gehörte Satz seit 2 Sekunden nicht mehr
+       geändert, von allein auswerten – kein Tipp nötig, auch wenn iOS kein
+       endgültiges Ergebnis schickt und der Stille-Timer verloren ging. */
+    var gehoertBisJetzt = (sitzung.finalText + " " + sitzung.zwischenText).trim();
+    if (gehoertBisJetzt && sitzung.letzteAenderung &&
+        Date.now() - sitzung.letzteAenderung >= 2000) {
+      hoerenBeenden(true);
+      return;
+    }
     if (rest <= 0) hoerenBeenden(true);
   }, 500);
   /* Start-Sperre: Erst starten, wenn die alte Erkennung wirklich beendet ist

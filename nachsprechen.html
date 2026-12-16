@@ -400,7 +400,6 @@
     <p>Du kannst jede Aufgabe beliebig oft wiederholen. Es gibt kein Ziel und keine Eile – einfach anhören und nachsprechen.</p>
   </footer>
 
-  <audio id="spieler" preload="auto" playsinline></audio>
 </main>
 
 <script>
@@ -434,7 +433,6 @@ var hoerSitzung = null;
 
 function $(id) { return document.getElementById(id); }
 var statusBox = $("statusbox");
-var spieler = $("spieler");
 
 function melde(text, fehler) {
   statusBox.textContent = text;
@@ -502,16 +500,44 @@ function sprechWacheStoppen() {
   if (sprechWache) { clearTimeout(sprechWache); sprechWache = null; }
 }
 
+var aktuellerSpieler = null;
+var aktuelleBlobUrl = null;
+var tonGestartet = false;
+var tonWache = null;
+
+function tonWacheStoppen() {
+  if (tonWache) { clearTimeout(tonWache); tonWache = null; }
+}
+
+function tonVerwerfen() {
+  var alter = aktuellerSpieler;
+  aktuellerSpieler = null;
+  tonGestartet = false;
+  if (alter) {
+    try { alter.pause(); } catch (e) {}
+    try { alter.removeAttribute("src"); alter.load(); } catch (e) {}
+  }
+  if (aktuelleBlobUrl) {
+    try { URL.revokeObjectURL(aktuelleBlobUrl); } catch (e) {}
+    aktuelleBlobUrl = null;
+  }
+}
+
+function tonLaeuftWirklich() {
+  return !!(aktuellerSpieler && tonGestartet && !aktuellerSpieler.paused && !aktuellerSpieler.ended);
+}
+
 function tonStoppen(melden) {
   sprechNummer++;
   sprechWacheStoppen();
+  tonWacheStoppen();
   aktuelleAeusserung = null;
-  try { spieler.pause(); } catch (e) {}
+  tonVerwerfen();
   try { if ("speechSynthesis" in window) window.speechSynthesis.cancel(); } catch (e) {}
   laeuft = false;
   aktuellerTon = null;
   anhoerenTasteAktualisieren();
-  if (melden) melde("Gestoppt. Tippe auf „Anhören“, wenn du bereit bist.");
+  if (melden) melde("Gestoppt. Tippe auf \u201eAnh\u00f6ren\u201c, wenn du bereit bist.");
 }
 
 function anhoerenTasteAktualisieren() {
@@ -521,148 +547,124 @@ function anhoerenTasteAktualisieren() {
 }
 
 /* Echte Tondateien, in der Seite eingebettet: Thomas = Männerstimme,
-   Sabine = Frauenstimme, langsam auf Deutsch. Abspielen synchron aus dem Tipp
-   über das echte Audio-Element, beliebig oft, Stopp per Tipp. */
+   Sabine = Frauenstimme, langsam auf Deutsch.
+   Neue Mechanik (16.12.2026, zweiter Satz verstummte): KEIN wiederverwendetes
+   Audio-Element mit data-URI mehr. Jede Wiedergabe bekommt ein frisches
+   Audio-Objekt mit eigener Blob-Adresse aus der eingebetteten Datei, play()
+   synchron aus dem Tipp, altes Objekt wird pausiert und verworfen.
+   Wachhund gibt die Taste frei, Fehler stehen groß in der Statusanzeige. */
 function tonAbspielen(src, was, fertigText, zweiterVersuch, art) {
   var schluessel = String(src || "").split("/").pop().replace(/\.mp3$/, "");
   var daten = (typeof TON !== "undefined") ? TON[schluessel] : null;
-  if (!daten) { geraeteStimmeAbspielen(src, was, fertigText, zweiterVersuch, art); return; }
-  sprechNummer++;
+  if (!daten) { tonFehler(); return; }
+
+  var nummer = ++sprechNummer;
   sprechWacheStoppen();
+  tonWacheStoppen();
   aktuelleAeusserung = null;
+  tonVerwerfen();
   try { if ("speechSynthesis" in window) window.speechSynthesis.cancel(); } catch (e) {}
+
   aktuellerTon = { src: src, was: was, fertigText: fertigText, art: art || "aufgabe", datei: true };
   laeuft = true;
   anhoerenTasteAktualisieren();
   melde(was);
+
+  var url = null;
   try {
-    spieler.pause();
-    spieler.src = "data:audio/mpeg;base64," + daten;
-    spieler.playbackRate = tempo;
-    try { spieler.currentTime = 0; } catch (e) {}
-    var versprechen = spieler.play();
-    if (versprechen && versprechen.catch) {
-      versprechen.catch(function () {
-        if (aktuellerTon && aktuellerTon.datei && aktuellerTon.src === src) {
-          geraeteStimmeAbspielen(src, was, fertigText, true, art);
-        }
-      });
-    }
+    var roh = atob(daten);
+    var bytes = new Uint8Array(roh.length);
+    for (var i = 0; i < roh.length; i++) bytes[i] = roh.charCodeAt(i);
+    url = URL.createObjectURL(new Blob([bytes], { type: "audio/mpeg" }));
   } catch (e) {
-    geraeteStimmeAbspielen(src, was, fertigText, true, art);
+    url = "data:audio/mpeg;base64," + daten;
   }
-}
 
-function geraeteStimmeAbspielen(src, was, fertigText, zweiterVersuch, art) {
-  // Ersatz nur, wenn eine eingebettete Tondatei fehlt oder nicht spielt.
-  var text = "";
-  if (art === "begruessung" && person && DATA.greetings[person]) text = DATA.greetings[person];
-  else { try { text = aufgabe().text; } catch (e) { text = ""; } }
-  var wer = person;
-  var nummer = ++sprechNummer;
-  sprechWacheStoppen();
-  aktuellerTon = { src: src, was: was, fertigText: fertigText, art: art || "aufgabe" };
-  laeuft = true;
-  anhoerenTasteAktualisieren();
-  melde(was);
-  if (!("speechSynthesis" in window) || !text) { tonFehler(src, was, fertigText, true, art); return; }
+  var player = new Audio();
+  player.preload = "auto";
+  player.setAttribute("playsinline", "");
+  player.volume = 1;
+  player.muted = false;
+  player.src = url;
+  try { player.playbackRate = tempo; } catch (e) {}
+  aktuellerSpieler = player;
+  aktuelleBlobUrl = (url.indexOf("blob:") === 0) ? url : null;
+  tonGestartet = false;
 
-  var synth = window.speechSynthesis;
-  var versuch = 0;
-  var gestartet = false;
+  function istAktuell() { return nummer === sprechNummer && aktuellerSpieler === player; }
 
   function fertig() {
-    if (nummer !== sprechNummer) return;
-    sprechWacheStoppen();
-    aktuelleAeusserung = null;
+    if (!istAktuell()) return;
+    tonWacheStoppen();
     var warAufgabe = aktuellerTon && aktuellerTon.art === "aufgabe";
-    laeuft = false; aktuellerTon = null; anhoerenTasteAktualisieren();
+    tonVerwerfen();
+    laeuft = false;
+    aktuellerTon = null;
+    anhoerenTasteAktualisieren();
     if (fertigText) melde(fertigText);
     if (warAufgabe && autoHoeren && !$("screen-aufgabe").hidden && !hoertZu) {
-      setTimeout(function () { if (autoHoeren && !$("screen-aufgabe").hidden && !hoertZu && !laeuft) antwortSprechen(); }, 500);
+      setTimeout(function () {
+        if (autoHoeren && !$("screen-aufgabe").hidden && !hoertZu && !laeuft) antwortSprechen();
+      }, 500);
     }
+  }
+
+  function fehlgeschlagen() {
+    if (!istAktuell()) return;
+    if (!zweiterVersuch) {
+      tonAbspielen(src, was, fertigText, true, art);
+      return;
+    }
+    tonWacheStoppen();
+    tonVerwerfen();
+    laeuft = false;
+    aktuellerTon = null;
+    anhoerenTasteAktualisieren();
+    tonFehler();
   }
 
   function wacheStellen(ms) {
-    sprechWacheStoppen();
-    sprechWache = setTimeout(function () {
-      if (nummer !== sprechNummer) return;
-      if (!gestartet && versuch < 1 && !synth.speaking && !synth.pending) {
-        // iPhone hat die Äußerung still fallen lassen: einmal frisch neu versuchen.
-        versuch++;
-        sprechen();
-        return;
-      }
-      if (synth.speaking || synth.pending) { wacheStellen(4000); return; }
-      // Kein onend vom iPhone: Taste wieder freigeben statt für immer „Läuft …“.
+    tonWacheStoppen();
+    tonWache = setTimeout(function () {
+      if (!istAktuell()) return;
+      if (!tonGestartet) { fehlgeschlagen(); return; }
       fertig();
     }, ms);
   }
 
-  function sprechen() {
-    if (nummer !== sprechNummer) return;
-    gestartet = false;
-    try { synth.resume(); } catch (e) {}
-    var u = new SpeechSynthesisUtterance(text);
-    u.lang = "de-DE";
-    u.rate = Math.max(0.6, Math.min(1.15, 0.85 * tempo));
-    u.pitch = wer === "sabine" ? 1.2 : 0.75;
-    var stimme = stimmeFuer(wer);
-    if (stimme) u.voice = stimme;
-    u.onstart = function () { if (nummer === sprechNummer) gestartet = true; };
-    u.onend = function () { fertig(); };
-    u.onerror = function (ereignis) {
-      if (nummer !== sprechNummer) return;
-      var fehler = ereignis && ereignis.error;
-      if (fehler === "canceled" || fehler === "interrupted") return;
-      if (!gestartet && versuch < 1) { versuch++; sprechen(); return; }
-      tonFehler(src, was, fertigText, true, art);
-    };
-    aktuelleAeusserung = u; // Referenz halten, sonst wirft Safari sie weg
-    try { synth.resume(); } catch (e) {}
-    synth.speak(u);
-    try { synth.resume(); } catch (e) {}
-    wacheStellen(1800);
-  }
+  player.addEventListener("playing", function () {
+    if (!istAktuell()) return;
+    tonGestartet = true;
+    var dauer = (isFinite(player.duration) && player.duration > 0) ? player.duration : 8;
+    wacheStellen(Math.ceil(dauer / Math.max(tempo, 0.5) * 1000) + 4000);
+  });
+  player.addEventListener("loadedmetadata", function () {
+    if (!istAktuell() || tonGestartet) return;
+    try { player.playbackRate = tempo; } catch (e) {}
+  });
+  player.addEventListener("ended", fertig);
+  player.addEventListener("error", fehlgeschlagen);
 
-  if (synth.speaking || synth.pending) {
-    // Nur gezielt abbrechen und kurz warten: cancel() direkt vor speak()
-    // lässt Safari die neue Äußerung sonst still fallen.
-    try { synth.cancel(); } catch (e) {}
-    setTimeout(sprechen, 120);
-  } else {
-    sprechen();
+  wacheStellen(3000);
+
+  try {
+    var versprechen = player.play();
+    if (versprechen && versprechen.catch) {
+      versprechen.catch(function () {
+        if (istAktuell() && !tonGestartet) fehlgeschlagen();
+      });
+    }
+  } catch (e) {
+    fehlgeschlagen();
   }
 }
 
-function tonFehler(src, was, fertigText, zweiterVersuch, art) {
+function tonFehler() {
   laeuft = false;
   aktuellerTon = null;
   anhoerenTasteAktualisieren();
   melde("Das Anhören hat nicht geklappt. Prüfe den Lautlos-Schalter an der Seite deines iPhones und die Lautstärke – dann tippe noch einmal auf „Anhören“.", true);
 }
-
-spieler.addEventListener("ended", function () {
-  var fertigText = aktuellerTon ? aktuellerTon.fertigText : null;
-  var warAufgabe = aktuellerTon && aktuellerTon.art === "aufgabe";
-  laeuft = false;
-  aktuellerTon = null;
-  anhoerenTasteAktualisieren();
-  if (fertigText) melde(fertigText);
-  if (warAufgabe && autoHoeren && !$("screen-aufgabe").hidden && !hoertZu) {
-    setTimeout(function () {
-      if (autoHoeren && !$("screen-aufgabe").hidden && !hoertZu && !laeuft) antwortSprechen();
-    }, 500);
-  }
-});
-spieler.addEventListener("error", function () {
-  if (aktuellerTon && aktuellerTon.datei) {
-    var t = aktuellerTon;
-    geraeteStimmeAbspielen(t.src, t.was, t.fertigText, true, t.art);
-  } else if (aktuellerTon) {
-    tonFehler(aktuellerTon.src, aktuellerTon.was, aktuellerTon.fertigText, true, aktuellerTon.art);
-  }
-});
 
 function personWaehlen(p) {
   person = p;
@@ -809,7 +811,7 @@ function weiterGehen() {
 }
 
 $("taste-anhoeren").addEventListener("click", function () {
-  if (laeuft) { tonStoppen(true); return; }
+  if (tonLaeuftWirklich()) { tonStoppen(true); return; }
   aufgabeAnhoeren();
 });
 $("taste-nochmal").addEventListener("click", function () {
@@ -851,7 +853,7 @@ document.querySelectorAll("[data-tempo]").forEach(function (b) {
       x.classList.toggle("aktiv", aktiv);
       x.setAttribute("aria-pressed", aktiv ? "true" : "false");
     });
-    spieler.playbackRate = tempo;
+    if (aktuellerSpieler) { try { aktuellerSpieler.playbackRate = tempo; } catch (e) {} }
     melde("Sprechtempo: " + b.textContent + ". Tippe auf „Anhören“.");
   });
 });

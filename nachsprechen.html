@@ -1359,21 +1359,15 @@ function ergebnisZeigen(gehoert) {
   var box = $("ergebnis-box");
   if (!worte(gehoert).length) {
     box.hidden = true;
-    if (haendefrei && autoHoeren && entsperrt && erkennungMoeglich() && fehlVersuche < 3) {
-      fehlVersuche++;
-      melde("Ich habe nichts gehört. Ich höre noch einmal zu – sprich in Ruhe.");
-      flowTimerStoppen();
-      flowTimer = setTimeout(function () {
-        flowTimer = null;
-        if (haendefrei && !$("screen-aufgabe").hidden) antwortSprechen(true);
-      }, 1400);
-    } else {
-      melde(erkennungMoeglich()
-        ? "Ich habe nichts gehört. Tippe noch einmal auf „Antwort sprechen“ und sprich laut."
-        : (istIOS ? "Bitte in Safari öffnen, dort versteht die Seite dich."
-                  : "Bitte in Chrome öffnen, dort versteht die Seite dich."), true);
-      if (!erkennungMoeglich()) browserHinweisZeigen();
-    }
+    /* Kein Transkript: nie hängen, nie Tipp nötig – automatisch erneut
+       zuhören, solange die Aufgabe offen ist. */
+    fehlVersuche++;
+    melde("Ich habe nichts gehört. Sag es gern noch mal.");
+    flowTimerStoppen();
+    flowTimer = setTimeout(function () {
+      flowTimer = null;
+      if (!$("screen-aufgabe").hidden) antwortSprechen(true);
+    }, 1200);
     return;
   }
   var bewertung = bewerten(gehoert);
@@ -1448,31 +1442,25 @@ function hoerenBeenden(auswerten) {
   hoerSitzung = null;
   hoertZu = false;
   sitzung.fertig = true;
+  sitzung.nachEnde = null;
   sitzungAufraeumen(sitzung);
   $("hoer-box").hidden = true;
   antwortTasteZeigen();
-  var auswertenJetzt = function () {
-    sitzung.nachEnde = null;
-    if (auswerten) ergebnisZeigen(gehoert);
-  };
-  /* Erst auswerten und weitergehen, wenn das Mikrofon wirklich aus ist
-     (onend kam). Startet die nächste Erkennung, solange die alte noch
-     stoppt, schaltet Chrome/Safari sie still aus – genau Viddis Fehler. */
-  if (!sitzung.erkennung || sitzung.erkanntBeendet) {
+  /* Erkennung aktiv stoppen und SOFORT mit dem gesammelten Transkript
+     auswerten – nicht auf onend warten, das iOS oft nie schickt.
+     Der nächste Start wartet über erkennungLaeuftNoch auf das echte Ende. */
+  if (sitzung.erkennung && !sitzung.erkanntBeendet) {
+    try { sitzung.erkennung.stop(); } catch (e) {}
+    setTimeout(function () {
+      if (!sitzung.erkanntBeendet) {
+        sitzung.erkanntBeendet = true;
+        erkennungEndeMelden();
+      }
+    }, 1500);
+  } else {
     erkennungEndeMelden();
-    auswertenJetzt();
-    return;
   }
-  sitzung.nachEnde = auswertenJetzt;
-  melde("Ich prüfe deine Antwort …");
-  try { sitzung.erkennung.stop(); } catch (e) {}
-  setTimeout(function () {
-    if (sitzung.nachEnde) {
-      sitzung.erkanntBeendet = true;
-      erkennungEndeMelden();
-      auswertenJetzt();
-    }
-  }, 1500);
+  if (auswerten) ergebnisZeigen(gehoert);
 }
 
 function erkennungStarten(sitzung) {
@@ -1484,7 +1472,7 @@ function erkennungStarten(sitzung) {
   erkennungLaeuftNoch = true;
   r.lang = "de-DE";
   r.interimResults = true;
-  r.continuous = true;
+  r.continuous = false; /* Einzel-Satz: iOS beendet selbst und meldet das Ende, statt endlos weiterzuhören. */
   r.maxAlternatives = 1;
 
   function gestartetMelden() {
@@ -1492,6 +1480,22 @@ function erkennungStarten(sitzung) {
     sitzung.startFehler = 0;
     if (sitzung.startWache) { clearTimeout(sitzung.startWache); sitzung.startWache = null; }
     if (sitzung.zwangWache) { clearTimeout(sitzung.zwangWache); sitzung.zwangWache = null; }
+  }
+  function planAuswertung(warteMs) {
+    if (hoerSitzung !== sitzung || sitzung.fertig) return;
+    if (sitzung.stille) clearTimeout(sitzung.stille);
+    sitzung.stille = setTimeout(function () {
+      sitzung.stille = null;
+      if (hoerSitzung === sitzung && !sitzung.fertig) hoerenBeenden(true);
+    }, warteMs);
+  }
+  function sprechEndeSignal() {
+    if (hoerSitzung !== sitzung || sitzung.fertig) return;
+    sitzung.sprechenBeendet = Date.now();
+    var alles = (sitzung.finalText + " " + sitzung.zwischenText).trim();
+    /* Sprechen vorbei: mit Transkript fast sofort prüfen, ohne Transkript
+       kurz auf ein spätes Ergebnis warten, dann erneut zuhören. */
+    planAuswertung(alles ? 600 : 2500);
   }
   r.onstart = function () {
     if (hoerSitzung !== sitzung || sitzung.fertig) return;
@@ -1524,7 +1528,7 @@ function erkennungStarten(sitzung) {
     }
     sitzung.zwischenText = zwischen.trim();
     var alles = (sitzung.finalText + " " + sitzung.zwischenText).replace(/\s+/g, " ").trim();
-    $("hoer-gehoert").textContent = alles ? "„" + alles + "“" : "";
+    $("hoer-gehoert").textContent = alles ? "Gehört: „" + alles + "“" : "";
     if (!alles) return;
     /* Nur wenn sich der gehörte Satz wirklich geändert hat, beginnt die
        Stille-Zeit neu. Wiederholte gleiche Zwischenergebnisse (iOS Safari)
@@ -1532,25 +1536,18 @@ function erkennungStarten(sitzung) {
     if (alles === sitzung.letzterText) return;
     sitzung.letzterText = alles;
     sitzung.letzteAenderung = Date.now();
-    if (sitzung.stille) clearTimeout(sitzung.stille);
-    var hatFinal = sitzung.finalText.length > 0;
-    sitzung.stille = setTimeout(function () {
-      sitzung.stille = null;
-      if (hoerSitzung === sitzung && !sitzung.fertig) hoerenBeenden(true);
-    }, hatFinal ? 900 : 1800);
+    /* 1 Sekunde kein neues Ergebnis = fertig gesprochen: aktiv stoppen
+       und auswerten, egal ob Interim oder Final. */
+    planAuswertung(1000);
   };
-  /* Sprechende erkannt: kurz warten, dann von allein auswerten.
-     Die grüne Taste „Antwort prüfen“ ist nur Notfall, nie nötig. */
-  r.onspeechend = function () {
-    if (hoerSitzung !== sitzung || sitzung.fertig) return;
-    var alles = (sitzung.finalText + " " + sitzung.zwischenText).trim();
-    if (!alles) return;
-    if (sitzung.stille) clearTimeout(sitzung.stille);
-    sitzung.stille = setTimeout(function () {
-      sitzung.stille = null;
-      if (hoerSitzung === sitzung && !sitzung.fertig) hoerenBeenden(true);
-    }, 700);
+  /* Alle End-Signale nutzen: iOS schickt mal das eine, mal das andere. */
+  r.onspeechstart = function () {
+    if (hoerSitzung === sitzung && !sitzung.fertig) sitzung.sprechenBegonnen = Date.now();
   };
+  r.onsoundstart = r.onspeechstart;
+  r.onspeechend = sprechEndeSignal;
+  r.onsoundend = sprechEndeSignal;
+  r.onaudioend = sprechEndeSignal;
 
   r.onerror = function (ereignis) {
     if (hoerSitzung !== sitzung || sitzung.fertig) return;
@@ -1608,8 +1605,10 @@ function erkennungStarten(sitzung) {
       /* Frisches Objekt, kurze Pause: Runde läuft weiter, bis 80 s um sind
          oder Viddi stoppt. Kein stilles Aus nach der ersten Runde. */
       var warte = fehler === "network" ? 900 : 600;
-      $("hoer-titel").textContent = "Mikrofon startet …";
-      melde("Mikrofon startet … Ich höre gleich wieder zu.");
+      $("hoer-titel").textContent = "Ich höre zu. Sprich in Ruhe.";
+      melde(fehler === "network"
+        ? "Erkennung hakt kurz. Ich höre noch einmal zu – sprich in Ruhe."
+        : "Ich habe nichts gehört. Sag es gern noch mal.");
       sitzung.neustartTimer = setTimeout(function () {
         sitzung.neustartTimer = null;
         if (hoerSitzung === sitzung && !sitzung.fertig) erkennungStarten(sitzung);
@@ -1682,6 +1681,9 @@ function antwortSprechen(automatisch) {
     beendenLaeuft: false,
     nachEnde: null,
     letzterFehler: "",
+    sprechenBegonnen: 0,
+    sprechenBeendet: 0,
+    gestartetAm: Date.now(),
     ende: Date.now() + 80000,
     uhr: null,
     stille: null,
@@ -1702,20 +1704,30 @@ function antwortSprechen(automatisch) {
   var ruhig = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   box.scrollIntoView({ behavior: ruhig ? "auto" : "smooth", block: "center" });
   sitzung.uhr = setInterval(function () {
-    if (hoerSitzung !== sitzung) return;
-    var rest = Math.max(0, Math.ceil((sitzung.ende - Date.now()) / 1000));
+    if (hoerSitzung !== sitzung || sitzung.fertig) return;
     $("hoer-restzeit").textContent = "Ich prüfe von allein, sobald du fertig gesprochen hast.";
-    /* Sicherungsnetz: Hat sich der gehörte Satz seit 2 Sekunden nicht mehr
-       geändert, von allein auswerten – kein Tipp nötig, auch wenn iOS kein
-       endgültiges Ergebnis schickt und der Stille-Timer verloren ging. */
     var gehoertBisJetzt = (sitzung.finalText + " " + sitzung.zwischenText).trim();
+    /* Wachhund unabhängig von allen Timern: 1 Sekunde kein neues Ergebnis
+       oder Sprechen beendet -> sofort auswerten. */
     if (gehoertBisJetzt && sitzung.letzteAenderung &&
-        Date.now() - sitzung.letzteAenderung >= 2000) {
+        Date.now() - sitzung.letzteAenderung >= 1000) {
       hoerenBeenden(true);
       return;
     }
-    if (rest <= 0) hoerenBeenden(true);
-  }, 500);
+    if (gehoertBisJetzt && sitzung.sprechenBeendet &&
+        Date.now() - sitzung.sprechenBeendet >= 600) {
+      hoerenBeenden(true);
+      return;
+    }
+    /* Gar kein Transkript und gar kein Signal: nach 20 Sekunden frisch
+       erneut zuhören statt zu hängen. Kein Countdown, kein Tipp nötig. */
+    if (!gehoertBisJetzt && !sitzung.sprechenBegonnen &&
+        Date.now() - sitzung.gestartetAm >= 20000) {
+      hoerenBeenden(true);
+      return;
+    }
+    if (Date.now() >= sitzung.ende) hoerenBeenden(true);
+  }, 250);
   /* Start-Sperre: Erst starten, wenn die alte Erkennung wirklich beendet ist
      (onend kam) oder 1,8 s vergangen sind. Sonst schaltet der Browser das
      neue Mikrofon still aus. */

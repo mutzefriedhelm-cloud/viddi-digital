@@ -368,13 +368,13 @@
     <p class="hinweis">Du hast bis zu 80 Sekunden pro Antwort. Je nach Browser wird deine Stimme für die Erkennung online verarbeitet.</p>
     <p class="hinweis">Geht das Mikrofon hier nicht? Dann tippe auf „Laut nachsprechen“ – das zählt genauso.</p>
     <div class="schalter-liste">
-      <button type="button" class="schalter" id="schalter-auto-hoeren" role="switch" aria-checked="true">
+      <button type="button" class="schalter" id="schalter-auto-hoeren" role="switch" aria-checked="false">
         <span>Nach dem Vorlesen automatisch zuhören</span>
-        <span class="schalter-rechts"><span class="bahn" aria-hidden="true"><span class="knopf"></span></span><span class="zustand">An</span></span>
+        <span class="schalter-rechts"><span class="bahn" aria-hidden="true"><span class="knopf"></span></span><span class="zustand">Aus</span></span>
       </button>
-      <button type="button" class="schalter" id="schalter-auto-weiter" role="switch" aria-checked="true">
+      <button type="button" class="schalter" id="schalter-auto-weiter" role="switch" aria-checked="false">
         <span>Nächste Aufgabe automatisch vorlesen</span>
-        <span class="schalter-rechts"><span class="bahn" aria-hidden="true"><span class="knopf"></span></span><span class="zustand">An</span></span>
+        <span class="schalter-rechts"><span class="bahn" aria-hidden="true"><span class="knopf"></span></span><span class="zustand">Aus</span></span>
       </button>
     </div>
 
@@ -423,8 +423,8 @@ var index = 0;
 var tempo = 1;
 var laeuft = false;
 var aktuellerTon = null;
-var autoHoeren = true;
-var autoWeiter = true;
+var autoHoeren = false;
+var autoWeiter = false;
 var antworten = 0;
 var richtige = 0;
 var erkennung = null;
@@ -553,7 +553,16 @@ function anhoerenTasteAktualisieren() {
    Audio-Objekt mit eigener Blob-Adresse aus der eingebetteten Datei, play()
    synchron aus dem Tipp, altes Objekt wird pausiert und verworfen.
    Wachhund gibt die Taste frei, Fehler stehen groß in der Statusanzeige. */
-function tonAbspielen(src, was, fertigText, zweiterVersuch, art) {
+function tonAbspielen(src, was, fertigText, zweiterVersuch, art, vonTipp) {
+  /* Kein Autoplay ohne Tipp-Geste (iOS Safari blockiert das und zeigte die
+     gelbe Warnung). Ohne Tipp: still warten, freundlich zum Tippen einladen. */
+  if (!vonTipp) {
+    laeuft = false;
+    aktuellerTon = null;
+    anhoerenTasteAktualisieren();
+    melde("Bereit. Tippe auf \u201eAnh\u00f6ren\u201c.");
+    return;
+  }
   var schluessel = String(src || "").split("/").pop().replace(/\.mp3$/, "");
   var daten = (typeof TON !== "undefined") ? TON[schluessel] : null;
   if (!daten) { tonFehler(); return; }
@@ -596,23 +605,19 @@ function tonAbspielen(src, was, fertigText, zweiterVersuch, art) {
   function fertig() {
     if (!istAktuell()) return;
     tonWacheStoppen();
-    var warAufgabe = aktuellerTon && aktuellerTon.art === "aufgabe";
     tonVerwerfen();
     laeuft = false;
     aktuellerTon = null;
     anhoerenTasteAktualisieren();
     if (fertigText) melde(fertigText);
-    if (warAufgabe && autoHoeren && !$("screen-aufgabe").hidden && !hoertZu) {
-      setTimeout(function () {
-        if (autoHoeren && !$("screen-aufgabe").hidden && !hoertZu && !laeuft) antwortSprechen();
-      }, 500);
-    }
+    /* Mikrofon startet nur per Tipp auf \u201eAntwort sprechen\u201c, nie automatisch:
+       Auto-Start ohne Geste stoert auf dem iPhone Ton und Erkennung. */
   }
 
   function fehlgeschlagen() {
     if (!istAktuell()) return;
     if (!zweiterVersuch) {
-      tonAbspielen(src, was, fertigText, true, art);
+      tonAbspielen(src, was, fertigText, true, art, vonTipp);
       return;
     }
     tonWacheStoppen();
@@ -680,7 +685,7 @@ function personWaehlen(p) {
     "assets/audio/" + p + "-begruessung.mp3",
     PERSONEN[p].name + " begrüßt dich …",
     "Schön. Tippe unten auf „Mit " + PERSONEN[p].name + " üben“.",
-    false, "begruessung"
+    false, "begruessung", true
   );
 }
 $("person-thomas").addEventListener("click", function () { personWaehlen("thomas"); });
@@ -774,48 +779,47 @@ function aufgabeZeigen() {
   anhoerenTasteAktualisieren();
 }
 
-function aufgabeAnhoeren() {
+function aufgabeAnhoeren(vonTipp) {
   hoerenAbbrechen();
   var a = aufgabe();
   tonAbspielen(
     "assets/audio/" + person + "-" + a.id + ".mp3",
     PERSONEN[person].name + " spricht: „" + a.text + "“",
-    autoHoeren
-      ? "Fertig. Ich höre jetzt zu – sprich deine Antwort."
-      : (istFrage()
-        ? "Fertig. Antworte jetzt laut – ein Wort reicht. Tippe auf „Antwort sprechen“."
-        : "Fertig. Tippe auf „Antwort sprechen“ und sprich es nach.")
+    istFrage()
+      ? "Fertig. Antworte jetzt laut – ein Wort reicht. Tippe auf „Antwort sprechen“."
+      : "Fertig. Tippe auf „Antwort sprechen“ und sprich es nach.",
+    false, "aufgabe", !!vonTipp
   );
 }
 
-function aufgabeWechseln(meldung) {
+function aufgabeWechseln(meldung, vonTipp) {
   aufgabeZeigen();
-  if (autoWeiter) {
-    melde(meldung);
-    aufgabeAnhoeren();
+  if (autoWeiter && vonTipp) {
+    /* Weiter/Zurueck/Zufall war ein Tipp: Ton darf synchron aus der Geste starten. */
+    aufgabeAnhoeren(true);
   } else {
     melde(meldung + " Tippe auf „Anhören“.");
   }
 }
 
-function weiterGehen() {
+function weiterGehen(vonTipp) {
   hoerenAbbrechen();
   tonStoppen(false);
   if (index === liste().items.length - 1) {
     index = 0;
-    aufgabeWechseln("Gut gemacht, du warst am Ende. Wir fangen wieder von vorne an.");
+    aufgabeWechseln("Gut gemacht, du warst am Ende. Wir fangen wieder von vorne an.", vonTipp);
   } else {
     index++;
-    aufgabeWechseln("Aufgabe " + (index + 1) + " von " + liste().items.length + ".");
+    aufgabeWechseln("Aufgabe " + (index + 1) + " von " + liste().items.length + ".", vonTipp);
   }
 }
 
 $("taste-anhoeren").addEventListener("click", function () {
   if (tonLaeuftWirklich()) { tonStoppen(true); return; }
-  aufgabeAnhoeren();
+  aufgabeAnhoeren(true);
 });
 $("taste-nochmal").addEventListener("click", function () {
-  aufgabeAnhoeren();
+  aufgabeAnhoeren(true);
 });
 $("taste-zufall").addEventListener("click", function () {
   hoerenAbbrechen();
@@ -823,7 +827,7 @@ $("taste-zufall").addEventListener("click", function () {
   var n = liste().items.length, neu = index;
   if (n > 1) { while (neu === index) neu = Math.floor(Math.random() * n); }
   index = neu;
-  aufgabeWechseln("Zufallstext: Aufgabe " + (index + 1) + " von " + n + ".");
+  aufgabeWechseln("Zufallstext: Aufgabe " + (index + 1) + " von " + n + ".", true);
 });
 $("taste-antwort-zeigen").addEventListener("click", function () {
   $("antwort-box").hidden = false;
@@ -835,9 +839,9 @@ $("taste-zurueck").addEventListener("click", function () {
   hoerenAbbrechen();
   tonStoppen(false);
   index--;
-  aufgabeWechseln("Aufgabe " + (index + 1) + " von " + liste().items.length + ".");
+  aufgabeWechseln("Aufgabe " + (index + 1) + " von " + liste().items.length + ".", true);
 });
-$("taste-weiter").addEventListener("click", weiterGehen);
+$("taste-weiter").addEventListener("click", function () { weiterGehen(true); });
 $("taste-auswahl").addEventListener("click", function () {
   hoerenAbbrechen();
   tonStoppen(false);
@@ -874,7 +878,7 @@ $("taste-gesprochen").addEventListener("click", function () {
 });
 $("taste-nochmal-anhoeren").addEventListener("click", function () {
   $("sprech-box").hidden = true;
-  aufgabeAnhoeren();
+  aufgabeAnhoeren(true);
 });
 
 /* ---------- Antwort sprechen: Mikrofon und Erkennung ---------- */
@@ -894,7 +898,7 @@ $("schalter-auto-hoeren").addEventListener("click", function () {
   autoHoeren = !autoHoeren;
   schalterZeigen("schalter-auto-hoeren", autoHoeren);
   melde(autoHoeren
-    ? "An: Nach dem Vorlesen höre ich automatisch zu."
+    ? "An: Nach dem Vorlesen tippe auf „Antwort sprechen“, dann höre ich zu."
     : "Aus: Ich höre nur zu, wenn du auf „Antwort sprechen“ tippst.");
 });
 $("schalter-auto-weiter").addEventListener("click", function () {
@@ -902,7 +906,7 @@ $("schalter-auto-weiter").addEventListener("click", function () {
   schalterZeigen("schalter-auto-weiter", autoWeiter);
   if (!autoWeiter && autoWeiterTimer) { clearTimeout(autoWeiterTimer); autoWeiterTimer = null; }
   melde(autoWeiter
-    ? "An: Die nächste Aufgabe wird automatisch vorgelesen."
+    ? "An: Nach „Weiter“ wird die nächste Aufgabe vorgelesen. Sonst tippe auf „Anhören“."
     : "Aus: Du tippst selbst auf „Anhören“ und „Weiter“.");
 });
 
@@ -1078,7 +1082,7 @@ function ergebnisZeigen(gehoert) {
   var stand = antworten + " von 25 Antworten · " + richtige + " richtig.";
   if (antworten === 25) stand += " 25 Antworten geschafft – stark!";
   melde(urteil + " " + stand + (gut && autoWeiter
-    ? " Die nächste Aufgabe kommt gleich."
+    ? " Die nächste Aufgabe kommt gleich. Tippe dann auf „Anhören“."
     : " Tippe auf „Weiter“ oder sprich es noch einmal."));
 
   if (gut && autoWeiter) {
@@ -1087,7 +1091,7 @@ function ergebnisZeigen(gehoert) {
       autoWeiterTimer = null;
       if (!$("screen-aufgabe").hidden && !hoertZu && !laeuft &&
           listenKey === merkListe && index === merkIndex) {
-        weiterGehen();
+        weiterGehen(false);
       }
     }, 2600);
   }
